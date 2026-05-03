@@ -43,6 +43,7 @@ def build_flows():
     flows = defaultdict(lambda: {
         "packet_count": 0,
         "ports": set(),
+        "scan_ports": set(),
         "syn_count": 0,
         "ack_count": 0,
         "rst_count": 0,
@@ -63,6 +64,11 @@ def build_flows():
             flow["syn_count"] += 1 if "S" in flags else 0
             flow["ack_count"] += 1 if "A" in flags else 0
             flow["rst_count"] += 1 if "R" in flags else 0
+
+            # Port-scan detection should only consider TCP connection attempts,
+            # not response packets or unrelated UDP traffic in the same pair/window.
+            if "S" in flags and "A" not in flags and dst_port is not None:
+                flow["scan_ports"].add(dst_port)
 
         if flow["start_time"] is None:
             flow["start_time"] = window_start

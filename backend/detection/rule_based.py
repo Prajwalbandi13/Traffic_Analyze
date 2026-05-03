@@ -11,9 +11,9 @@ This module does NOT modify data.
 from preprocessing.flow_builder import TIME_WINDOW
 
 PORT_SCAN_THRESHOLD = 10  # number of unique ports in one window
-DOS_PACKET_THRESHOLD = 400  # packets per flow in one window
+DOS_PACKET_THRESHOLD = 900  # packets per flow in one window
 FAILED_CONNECTION_SYN_THRESHOLD = 30
-FAILED_CONNECTION_RST_THRESHOLD = 20
+FAILED_CONNECTION_RST_THRESHOLD = 40
 
 
 def detect_port_scan(flows):
@@ -25,9 +25,15 @@ def detect_port_scan(flows):
     alerts = []
 
     for (src_ip, dst_ip, window_start), flow in flows.items():
-        unique_ports = len(flow["ports"])
+        unique_ports = len(flow.get("scan_ports", set()))
+        syn_count = flow.get("syn_count", 0)
+        ack_count = flow.get("ack_count", 0)
 
-        if unique_ports >= PORT_SCAN_THRESHOLD:
+        if (
+            unique_ports >= PORT_SCAN_THRESHOLD
+            and syn_count >= unique_ports
+            and ack_count <= max(4, syn_count * 2)
+        ):
             alert = {
                 "type": "Possible Port Scan",
                 "src_ip": src_ip,
@@ -91,7 +97,12 @@ def detect_repeated_failed_connections(flows):
             })
             continue
 
-        if rst_count >= FAILED_CONNECTION_RST_THRESHOLD:
+        rst_ratio = (rst_count / packet_count) if (packet_count := flow.get("packet_count", 0)) else 0
+        if (
+            rst_count >= FAILED_CONNECTION_RST_THRESHOLD
+            and rst_ratio >= 0.6
+            and ack_count <= max(3, int(rst_count * 0.2))
+        ):
             alerts.append({
                 "type": "Repeated Failed Connections",
                 "src_ip": src_ip,

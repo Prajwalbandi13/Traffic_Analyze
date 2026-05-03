@@ -11,10 +11,13 @@ This module focuses on BEHAVIOR, not signatures.
 import statistics
 
 # Absolute minimum packets required to consider a spike
-MIN_PACKET_THRESHOLD = 60
+MIN_PACKET_THRESHOLD = 150
 
 # Multiplier over average traffic to qualify as abnormal
-PACKET_SPIKE_MULTIPLIER = 3
+PACKET_SPIKE_MULTIPLIER = 4
+HIGH_SEVERITY_SPIKE_MULTIPLIER = 8
+HIGH_SEVERITY_PACKET_THRESHOLD = 320
+MIN_PACKET_DELTA_FROM_AVERAGE = 100
 
 
 def detect_traffic_spike(flows):
@@ -47,13 +50,21 @@ def detect_traffic_spike(flows):
         # Statistical + absolute threshold check
         if (
             packet_count >= MIN_PACKET_THRESHOLD
+            and (packet_count - avg_packets) >= MIN_PACKET_DELTA_FROM_AVERAGE
             and packet_count > avg_packets * PACKET_SPIKE_MULTIPLIER
         ):
+            severity = "Low"
+            if (
+                packet_count >= HIGH_SEVERITY_PACKET_THRESHOLD
+                and packet_count > avg_packets * HIGH_SEVERITY_SPIKE_MULTIPLIER
+            ):
+                severity = "High"
+
             alert = {
                 "type": "Traffic Spike",
                 "src_ip": src_ip,
                 "dst_ip": dst_ip,
-                "severity": "Medium",
+                "severity": severity,
                 "reason": (
                     f"Packet count {packet_count} exceeds "
                     f"normal average {avg_packets:.2f}"

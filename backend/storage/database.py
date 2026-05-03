@@ -484,12 +484,24 @@ def fetch_dashboard_summary(range_seconds=3600):
         SELECT
             COUNT(*) AS packet_count,
             COALESCE(SUM(size), 0) AS total_bytes,
-            COUNT(DISTINCT src_ip) + COUNT(DISTINCT dst_ip) AS host_touch_count,
+            (
+                SELECT COUNT(DISTINCT ip)
+                FROM (
+                    SELECT src_ip AS ip
+                    FROM packets
+                    WHERE timestamp >= ?
+                    UNION
+                    SELECT dst_ip AS ip
+                    FROM packets
+                    WHERE timestamp >= ?
+                )
+                WHERE ip IS NOT NULL AND ip != ''
+            ) AS host_touch_count,
             COUNT(DISTINCT domain) AS unique_domains
         FROM packets
         WHERE timestamp >= ?
         """,
-        (cutoff,),
+        (cutoff, cutoff, cutoff),
     ).fetchone()
     alert_row = conn.execute(
         """

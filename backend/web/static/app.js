@@ -7,7 +7,6 @@ const els = {
   stopBtn: document.getElementById("stopBtn"),
   restartBtn: document.getElementById("restartBtn"),
   clearBtn: document.getElementById("clearBtn"),
-  analyzeBtn: document.getElementById("analyzeBtn"),
   refreshBtn: document.getElementById("refreshBtn"),
   rangeSelect: document.getElementById("rangeSelect"),
   queryInput: document.getElementById("queryInput"),
@@ -41,7 +40,10 @@ const state = {
   selectedHostIp: null,
   dashboard: null,
   refreshTimer: null,
+  liveRiskTimer: null,
   activeTab: "overview",
+  displayedRiskScore: 0,
+  riskAnimationFrame: null,
 };
 
 function setActiveTab(tabName) {
@@ -130,9 +132,44 @@ function riskClassForScore(score) {
   return "risk-high";
 }
 
+function animateRiskScore(targetValue) {
+  const nextValue = Number(targetValue || 0);
+  const startValue = Number(state.displayedRiskScore || 0);
+  const delta = nextValue - startValue;
+
+  if (state.riskAnimationFrame) {
+    cancelAnimationFrame(state.riskAnimationFrame);
+  }
+  if (Math.abs(delta) < 1) {
+    state.displayedRiskScore = nextValue;
+    els.riskScore.textContent = Math.round(nextValue);
+    return;
+  }
+
+  const startedAt = performance.now();
+  const duration = 650;
+
+  function step(now) {
+    const progress = Math.min((now - startedAt) / duration, 1);
+    const eased = 1 - Math.pow(1 - progress, 3);
+    const current = startValue + delta * eased;
+    state.displayedRiskScore = current;
+    els.riskScore.textContent = Math.round(current);
+    if (progress < 1) {
+      state.riskAnimationFrame = requestAnimationFrame(step);
+    } else {
+      state.displayedRiskScore = nextValue;
+      els.riskScore.textContent = Math.round(nextValue);
+      state.riskAnimationFrame = null;
+    }
+  }
+
+  state.riskAnimationFrame = requestAnimationFrame(step);
+}
+
 function renderRisk(score, label) {
   const value = Number(score || 0);
-  els.riskScore.textContent = value;
+  animateRiskScore(value);
   els.riskLevel.textContent = label || (value < 40 ? "Low" : value < 70 ? "Moderate" : "High");
   els.riskCard.classList.remove("risk-low", "risk-medium", "risk-high");
   els.riskCard.classList.add(riskClassForScore(value));
@@ -143,8 +180,11 @@ function renderSummary(data) {
   const risk = data.risk || {};
   const breakdown = data.status_breakdown || {};
   const detectorBreakdown = risk.detector_breakdown || {};
-  const riskWindow = risk.window_seconds ?? 3;
-  const riskNote = `${risk.level ?? "Low"} | ${riskWindow}s traffic ${detectorBreakdown.traffic_score ?? 0} | alerts ${summary.alert_count ?? 0}`;
+  const riskWindow = risk.window_seconds ?? 5;
+  const packetRate = detectorBreakdown.packet_rate ?? 0;
+  const riskNote =
+    `${risk.level ?? "Low"} | ${riskWindow}s traffic ${detectorBreakdown.traffic_score ?? 0}` +
+    ` | ${packetRate.toFixed(1)} pkt/s | alerts ${summary.alert_count ?? 0}`;
 
   renderRisk(risk.score ?? 0, riskNote);
   els.summaryPackets.textContent = formatNumber(summary.packet_count);
@@ -442,6 +482,8 @@ function renderPackets(packets) {
 async function refreshDashboard() {
   const data = await fetchJson(`/api/dashboard?${getFilters().toString()}`);
   state.dashboard = data;
+  scheduleRefresh();
+  scheduleLiveRiskRefresh();
   updateStatus(data.status || {});
   renderSummary(data);
   renderTrafficChart(data.traffic_timeline || []);
@@ -456,29 +498,57 @@ async function refreshDashboard() {
   renderPackets(packets || []);
 }
 
-async function runLiveAnalysis() {
-  const data = await fetchJson("/api/analyze", { method: "POST" });
-  renderRisk(data.risk_score ?? 0, `${data.risk_level || "Low"} | ${data.alert_count || 0} live alerts`);
-  await refreshDashboard();
+async function refreshLiveRisk() {
+  const data = await fetchJson(`/api/live-risk?${getFilters().toString()}`);
+  updateStatus(data.status || {});
+
+  const risk = data.risk || {};
+  const breakdown = risk.detector_breakdown || {};
+  const liveSummary = data.live_summary || {};
+  const packetRate = breakdown.packet_rate ?? 0;
+  const riskWindow = risk.window_seconds ?? 5;
+  const domainRangeSeconds = breakdown.domain_range_seconds ?? data.domain_range_seconds ?? riskWindow;
+  const topDomain = breakdown.live_top_domain || "-";
+  const topDomainCount = breakdown.live_top_domain_count ?? 0;
+  const riskNote =
+    `${risk.level ?? "Low"} | ${riskWindow}s traffic ${breakdown.traffic_score ?? 0}` +
+    ` | ${packetRate.toFixed(1)} pkt/s | ${topDomain} ${topDomainCount}/${Math.round(domainRangeSeconds / 60)}m | alerts ${liveSummary.alert_count ?? 0}`;
+
+  renderRisk(risk.score ?? 0, riskNote);
 }
 
 function scheduleRefresh() {
   clearInterval(state.refreshTimer);
+  const intervalMs = state.dashboard?.status?.running ? 2000 : 5000;
   state.refreshTimer = setInterval(() => {
     refreshDashboard().catch(() => {
       els.statusText.textContent = "Disconnected";
     });
-  }, 3000);
+  }, intervalMs);
+}
+
+function scheduleLiveRiskRefresh() {
+  clearInterval(state.liveRiskTimer);
+  const intervalMs = state.dashboard?.status?.running ? 1000 : 3000;
+  state.liveRiskTimer = setInterval(() => {
+    refreshLiveRisk().catch(() => {
+      els.statusText.textContent = "Disconnected";
+    });
+  }, intervalMs);
 }
 
 els.startBtn.addEventListener("click", async () => {
   await fetchJson("/api/start", { method: "POST" });
   await refreshDashboard();
+  scheduleRefresh();
+  scheduleLiveRiskRefresh();
 });
 
 els.stopBtn.addEventListener("click", async () => {
   await fetchJson("/api/stop", { method: "POST" });
   await refreshDashboard();
+  scheduleRefresh();
+  scheduleLiveRiskRefresh();
 });
 
 els.restartBtn.addEventListener("click", async () => {
@@ -488,6 +558,8 @@ els.restartBtn.addEventListener("click", async () => {
     body: JSON.stringify({ clear_history: false }),
   });
   await refreshDashboard();
+  scheduleRefresh();
+  scheduleLiveRiskRefresh();
 });
 
 els.clearBtn.addEventListener("click", async () => {
@@ -497,9 +569,10 @@ els.clearBtn.addEventListener("click", async () => {
     body: JSON.stringify({ clear_features: true }),
   });
   await refreshDashboard();
+  scheduleRefresh();
+  scheduleLiveRiskRefresh();
 });
 
-els.analyzeBtn.addEventListener("click", runLiveAnalysis);
 els.refreshBtn.addEventListener("click", refreshDashboard);
 
 els.tabButtons.forEach((button) => {
@@ -523,3 +596,4 @@ refreshDashboard().catch(() => {
 });
 setActiveTab(state.activeTab);
 scheduleRefresh();
+scheduleLiveRiskRefresh();

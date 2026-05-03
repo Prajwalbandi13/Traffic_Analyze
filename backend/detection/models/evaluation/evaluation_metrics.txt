@@ -1,13 +1,13 @@
 Weak-label ML Evaluation
 Label source: non-ML alert windows (proxy, not ground truth)
 
-Precision: 0.1538
-Recall:    0.5000
-F1-score:  0.2353
-Accuracy:  0.8996
-Support:   16
+Precision: 0.0000
+Recall:    0.0000
+F1-score:  0.0000
+Accuracy:  0.8750
+Support:   1
 
 Confusion Matrix
                  Pred Normal    Pred Anomaly
-Actual Normal     458           44
-Actual Anomaly    8             8
+Actual Normal     35            4
+Actual Anomaly    1             0
